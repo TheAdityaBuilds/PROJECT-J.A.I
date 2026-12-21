@@ -15,6 +15,8 @@ import webbrowser
 from pathlib import Path
 
 app = Flask(__name__)
+LOOPBACK_ADDRS = {'127.0.0.1', '::1', '::ffff:127.0.0.1'}
+TRUSTED_HOSTNAMES = {'127.0.0.1', 'localhost', '::1'}
 OLLAMA_URL = os.environ.get('OLLAMA_URL', 'http://127.0.0.1:11434')
 OLLAMA_MODEL = os.environ.get('OLLAMA_MODEL', 'tinyllama:latest')
 OLLAMA_SYSTEM_PROMPT = (
@@ -252,8 +254,41 @@ def safe_calculate(expression):
     return result
 
 
+def _extract_hostname(host_value):
+    """Extract lowercase hostname from a Host header or URL authority."""
+    if not host_value:
+        return None
+    try:
+        hostname = urllib.parse.urlsplit(f'//{host_value.strip()}').hostname
+    except ValueError:
+        return None
+    return hostname.lower() if hostname else None
+
+
+def is_trusted_local_request(req):
+    """Verify the request originates from loopback without untrusted Host, Origin, or proxy headers."""
+    if req.remote_addr not in LOOPBACK_ADDRS:
+        return False
+    if req.headers.get('X-Forwarded-For') or req.headers.get('Forwarded'):
+        return False
+    host = req.headers.get('Host', '')
+    if host and _extract_hostname(host) not in TRUSTED_HOSTNAMES:
+        return False
+    origin = req.headers.get('Origin', '')
+    if origin:
+        try:
+            origin_host = urllib.parse.urlsplit(origin).hostname
+        except ValueError:
+            return False
+        if not origin_host or origin_host.lower() not in TRUSTED_HOSTNAMES:
+            return False
+    return True
+
+
 @app.post('/execute')
 def execute():
+    if not is_trusted_local_request(request):
+        return jsonify(error='Access denied: command execution is restricted to trusted local requests.'), 403
     data = request.get_json(silent=True) or {}
     command = data.get('command', '')
     if not isinstance(command, str) or not command.strip():
