@@ -3,6 +3,8 @@ import os
 import difflib
 import ast
 import json
+import math
+import operator
 import re
 import shutil
 import subprocess
@@ -224,32 +226,54 @@ def ask_ollama(prompt):
     return data.get('response', '').strip()
 
 
+MAX_CALCULATE_EXPONENT = 1000
+_BIN_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Mod: operator.mod,
+}
+
+
 def safe_calculate(expression):
+    """Safely evaluate a bounded real-valued arithmetic expression."""
     expression = expression.replace('^', '**')
-    tree = ast.parse(expression, mode='eval')
+    try:
+        tree = ast.parse(expression, mode='eval')
+    except SyntaxError as error:
+        raise ValueError('Invalid arithmetic expression.') from error
 
     def evaluate(node):
         if isinstance(node, ast.Expression):
             return evaluate(node.body)
-        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
             return node.value
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
             value = evaluate(node.operand)
             return value if isinstance(node.op, ast.UAdd) else -value
-        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow, ast.Mod)):
+        if isinstance(node, ast.BinOp):
             left, right = evaluate(node.left), evaluate(node.right)
-            return {
-                ast.Add: left + right,
-                ast.Sub: left - right,
-                ast.Mult: left * right,
-                ast.Div: left / right,
-                ast.Pow: left ** right,
-                ast.Mod: left % right,
-            }[type(node.op)]
+            if isinstance(node.op, ast.Pow):
+                if abs(right) > MAX_CALCULATE_EXPONENT:
+                    raise ValueError('Exponent is out of supported range.')
+                try:
+                    return left ** right
+                except ZeroDivisionError as error:
+                    raise ValueError('Division by zero is not allowed.') from error
+                except OverflowError as error:
+                    raise ValueError('The result is too large.') from error
+            if type(node.op) in _BIN_OPS:
+                try:
+                    return _BIN_OPS[type(node.op)](left, right)
+                except ZeroDivisionError as error:
+                    raise ValueError('Division by zero is not allowed.') from error
         raise ValueError('Only numeric arithmetic is supported.')
 
     result = evaluate(tree)
-    if isinstance(result, (int, float)) and abs(result) > 10 ** 100:
+    if isinstance(result, complex) or not math.isfinite(result):
+        raise ValueError('Only finite real numbers are supported.')
+    if abs(result) > 10 ** 100:
         raise ValueError('The result is too large.')
     return result
 
