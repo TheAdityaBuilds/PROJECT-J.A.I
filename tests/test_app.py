@@ -4,7 +4,7 @@ import unittest
 import urllib.error
 from unittest.mock import patch
 
-from app import app, safe_calculate
+from app import app, is_valid_http_url, open_browser_url, safe_calculate
 
 
 class TrustedLocalAccessTests(unittest.TestCase):
@@ -180,6 +180,42 @@ class OllamaHandlingTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 500)
         self.assertIn('Ollama error:', response.get_json()['output'])
+
+
+class WebsiteAndBrowserTests(unittest.TestCase):
+    def setUp(self):
+        self.client = app.test_client()
+
+    def test_valid_http_url_rejects_unsafe_schemes(self):
+        self.assertTrue(is_valid_http_url('https://music.apple.com'))
+        self.assertTrue(is_valid_http_url('http://127.0.0.1:5000'))
+        self.assertFalse(is_valid_http_url('javascript:alert(1)'))
+        self.assertFalse(is_valid_http_url('file:///C:/Windows/System32/calc.exe'))
+        self.assertFalse(is_valid_http_url('not-a-url'))
+        self.assertFalse(open_browser_url('javascript:alert(1)'))
+
+    @patch('app.open_browser_url', return_value=True)
+    def test_open_apple_music_uses_known_website_directly(self, mock_open_browser):
+        response = self.client.post(
+            '/execute',
+            json={'command': 'open apple music'},
+            environ_base={'REMOTE_ADDR': '127.0.0.1'},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['url'], 'https://music.apple.com')
+        mock_open_browser.assert_called_once_with('https://music.apple.com')
+
+    @patch('app.open_browser_url', return_value=False)
+    def test_open_known_website_failure_reports_requested_site(self, mock_open_browser):
+        response = self.client.post(
+            '/execute',
+            json={'command': 'open github'},
+            environ_base={'REMOTE_ADDR': '127.0.0.1'},
+        )
+        self.assertEqual(response.status_code, 500)
+        output = response.get_json()['output']
+        self.assertIn('github', output)
+        self.assertNotIn('YouTube', output)
 
 
 if __name__ == '__main__':
