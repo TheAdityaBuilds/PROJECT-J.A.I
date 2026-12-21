@@ -209,21 +209,57 @@ def open_website_or_search(name):
 
 
 def ask_ollama(prompt):
+    """Send a prompt to the local Ollama generate endpoint and return the response text."""
+    base_url = OLLAMA_URL.rstrip('/')
     payload = json.dumps({
         'model': OLLAMA_MODEL,
         'system': OLLAMA_SYSTEM_PROMPT,
         'prompt': prompt,
         'stream': False,
     }).encode('utf-8')
-    request = urllib.request.Request(
-        f'{OLLAMA_URL}/api/generate',
+    req = urllib.request.Request(
+        f'{base_url}/api/generate',
         data=payload,
         headers={'Content-Type': 'application/json'},
         method='POST',
     )
-    with urllib.request.urlopen(request, timeout=120) as response:
+    with urllib.request.urlopen(req, timeout=120) as response:
         data = json.loads(response.read().decode('utf-8'))
-    return data.get('response', '').strip()
+    if not isinstance(data, dict) or not isinstance(data.get('response'), str):
+        raise ValueError('Ollama returned an unexpected response format.')
+    return data['response'].strip()
+
+
+def _extract_http_error_detail(error):
+    """Extract a concise error message from an Ollama HTTPError response body."""
+    try:
+        raw_body = error.read().decode('utf-8', errors='replace').strip()
+    except Exception:
+        return str(error.reason or 'HTTP error')
+    if not raw_body:
+        return str(error.reason or 'HTTP error')
+    try:
+        parsed = json.loads(raw_body)
+        if isinstance(parsed, dict) and parsed.get('error'):
+            return str(parsed['error'])
+    except json.JSONDecodeError:
+        pass
+    return raw_body
+
+
+def handle_ollama_command(prompt):
+    """Invoke Ollama and translate HTTP, connection, and payload errors into Flask responses."""
+    try:
+        answer = ask_ollama(prompt)
+        return jsonify(output=(answer or 'No response from Ollama.') + '\n', model=OLLAMA_MODEL)
+    except urllib.error.HTTPError as error:
+        detail = _extract_http_error_detail(error)
+        status = error.code if 400 <= error.code < 600 else 502
+        return jsonify(output=f'Ollama HTTP {error.code}: {detail}\n'), status
+    except urllib.error.URLError:
+        return jsonify(output='Ollama is not running. Start Ollama, then try again.\n'), 503
+    except Exception as error:
+        return jsonify(output=f'Ollama error: {error}\n'), 500
 
 
 MAX_CALCULATE_EXPONENT = 1000
@@ -365,13 +401,7 @@ def execute():
 
     ai_request = re.match(r'^(?:ask|ai|ollama)\s+(.+)$', command, re.IGNORECASE)
     if ai_request:
-        try:
-            answer = ask_ollama(ai_request.group(1).strip())
-            return jsonify(output=answer + '\n', model=OLLAMA_MODEL)
-        except urllib.error.URLError:
-            return jsonify(output='Ollama is not running. Start Ollama, then try again.\n'), 503
-        except Exception as error:
-            return jsonify(output=f'Ollama error: {error}\n'), 500
+        return handle_ollama_command(ai_request.group(1).strip())
 
     search_request = re.fullmatch(
         r'(?:open|launch|start)\s+(?:chrome|google chrome|edge|microsoft edge)\s+and\s+(?:search|find|look up)\s+(.+)',
@@ -435,13 +465,7 @@ def execute():
         and not any(operator in command for operator in ('&', '|', '>', '<'))
     )
     if conversational:
-        try:
-            answer = ask_ollama(command)
-            return jsonify(output=answer + '\n', model=OLLAMA_MODEL)
-        except urllib.error.URLError:
-            return jsonify(output='Ollama is not running. Start Ollama, then try again.\n'), 503
-        except Exception as error:
-            return jsonify(output=f'Ollama error: {error}\n'), 500
+        return handle_ollama_command(command)
 
     if command.lower() == 'notepad':
         try:

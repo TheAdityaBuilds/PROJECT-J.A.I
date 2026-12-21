@@ -1,4 +1,8 @@
+import io
+import json
 import unittest
+import urllib.error
+from unittest.mock import patch
 
 from app import app, safe_calculate
 
@@ -100,6 +104,82 @@ class SafeCalculateTests(unittest.TestCase):
         )
         self.assertEqual(bad.status_code, 400)
         self.assertIn('Division by zero', bad.get_json()['output'])
+
+
+class _FakeHttpResponse:
+    def __init__(self, payload_bytes):
+        self._payload = payload_bytes
+
+    def read(self):
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+class OllamaHandlingTests(unittest.TestCase):
+    def setUp(self):
+        self.client = app.test_client()
+
+    @patch('urllib.request.urlopen')
+    def test_ask_ollama_success_and_url_normalization(self, mock_urlopen):
+        mock_urlopen.return_value = _FakeHttpResponse(json.dumps({'response': 'Ready to help.'}).encode('utf-8'))
+        with patch('app.OLLAMA_URL', 'http://127.0.0.1:11434/'):
+            response = self.client.post(
+                '/execute',
+                json={'command': 'ask status check'},
+                environ_base={'REMOTE_ADDR': '127.0.0.1'},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['output'], 'Ready to help.\n')
+        called_req = mock_urlopen.call_args[0][0]
+        self.assertEqual(called_req.full_url, 'http://127.0.0.1:11434/api/generate')
+
+    @patch('urllib.request.urlopen')
+    def test_ollama_http_error_not_misreported_as_offline(self, mock_urlopen):
+        err_body = io.BytesIO(json.dumps({'error': "model 'tinyllama:latest' not found"}).encode('utf-8'))
+        mock_urlopen.side_effect = urllib.error.HTTPError(
+            url='http://127.0.0.1:11434/api/generate',
+            code=404,
+            msg='Not Found',
+            hdrs=None,
+            fp=err_body,
+        )
+        response = self.client.post(
+            '/execute',
+            json={'command': 'ask hello'},
+            environ_base={'REMOTE_ADDR': '127.0.0.1'},
+        )
+        self.assertEqual(response.status_code, 404)
+        output = response.get_json()['output']
+        self.assertIn('Ollama HTTP 404', output)
+        self.assertIn("model 'tinyllama:latest' not found", output)
+        self.assertNotIn('not running', output)
+
+    @patch('urllib.request.urlopen')
+    def test_ollama_url_error_reports_offline(self, mock_urlopen):
+        mock_urlopen.side_effect = urllib.error.URLError('Connection refused')
+        response = self.client.post(
+            '/execute',
+            json={'command': 'ai ping check'},
+            environ_base={'REMOTE_ADDR': '127.0.0.1'},
+        )
+        self.assertEqual(response.status_code, 503)
+        self.assertIn('Ollama is not running', response.get_json()['output'])
+
+    @patch('urllib.request.urlopen')
+    def test_ollama_invalid_payload_returns_500(self, mock_urlopen):
+        mock_urlopen.return_value = _FakeHttpResponse(b'{not-json')
+        response = self.client.post(
+            '/execute',
+            json={'command': 'ollama summarize'},
+            environ_base={'REMOTE_ADDR': '127.0.0.1'},
+        )
+        self.assertEqual(response.status_code, 500)
+        self.assertIn('Ollama error:', response.get_json()['output'])
 
 
 if __name__ == '__main__':
