@@ -1,11 +1,12 @@
 import io
 import json
+import os
 import subprocess
 import unittest
 import urllib.error
 from unittest.mock import MagicMock, patch
 
-from app import app, is_valid_http_url, launch_windows_app, open_browser_url, safe_calculate
+from app import app, get_server_config, is_valid_http_url, launch_windows_app, open_browser_url, safe_calculate
 
 
 class TrustedLocalAccessTests(unittest.TestCase):
@@ -305,6 +306,46 @@ class RoutingAndLauncherTests(unittest.TestCase):
         launched = launch_windows_app('customtool')
         self.assertEqual(launched, r'C:\Tools\customtool.exe')
         mock_popen.assert_called_once_with([r'C:\Tools\customtool.exe'], close_fds=True)
+
+
+class UiHealthAndConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.client = app.test_client()
+
+    def test_health_endpoint_returns_json_status(self):
+        response = self.client.get('/health')
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload['status'], 'ok')
+        self.assertIn('model', payload)
+        self.assertIn('platform', payload)
+
+    def test_json_error_handlers_for_404_and_405(self):
+        missing = self.client.get('/does-not-exist')
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.get_json()['error'], 'Resource not found.')
+
+        wrong_method = self.client.get('/execute')
+        self.assertEqual(wrong_method.status_code, 405)
+        self.assertEqual(wrong_method.get_json()['error'], 'Method not allowed.')
+
+    def test_ui_does_not_hijack_controller_tab_on_url_response(self):
+        html = self.client.get('/').data.decode('utf-8')
+        self.assertNotIn('window.location.href', html)
+        self.assertIn('noConfirm', html)
+
+    def test_get_server_config_defaults_and_port_validation(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('JAI_HOST', None)
+            os.environ.pop('JAI_PORT', None)
+            self.assertEqual(get_server_config(), ('127.0.0.1', 5000))
+
+        with patch.dict(os.environ, {'JAI_HOST': 'localhost', 'JAI_PORT': '8080'}):
+            self.assertEqual(get_server_config(), ('localhost', 8080))
+
+        with patch.dict(os.environ, {'JAI_PORT': '99999'}):
+            with self.assertRaises(ValueError):
+                get_server_config()
 
 
 if __name__ == '__main__':

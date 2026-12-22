@@ -52,13 +52,30 @@ PAGE = r'''<!doctype html>
 </pre></main>
 <script>
 const form=document.querySelector('#form'),input=document.querySelector('#command'),button=document.querySelector('#button'),out=document.querySelector('#console');
-form.addEventListener('submit',async e=>{e.preventDefault();const command=input.value.trim();if(!command)return;const conversational=/^(ask|ai|ollama)\s+/i.test(command);if(!conversational&&!window.confirm('J.A.I. requests permission to execute:\n\n'+command+'\n\nAllow this action?'))return;out.textContent+='\n> '+command+'\n';input.value='';input.disabled=button.disabled=true;try{const r=await fetch('/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command})});const d=await r.json();out.textContent+=d.output||d.error||'No output.\n';out.scrollTop=out.scrollHeight;if(d.url){setTimeout(()=>{window.location.href=d.url},300)}}catch(x){out.textContent+='Request error: '+x.message+'\n'}finally{input.disabled=button.disabled=false;input.focus()}});
+const noConfirm=/^(?:hi|hello|hey|hiya|good morning|good afternoon|good evening|(?:ask|ai|ollama)\s+.+|(?:calculate|compute)\s+.+|(?:what is|whats)\s+my\s+name\??|my name is\s+.+)$/i;
+form.addEventListener('submit',async e=>{e.preventDefault();const command=input.value.trim();if(!command)return;if(!noConfirm.test(command)&&!window.confirm('J.A.I. requests permission to execute:\n\n'+command+'\n\nAllow this action?'))return;out.textContent+='\n> '+command+'\n';input.value='';input.disabled=button.disabled=true;try{const r=await fetch('/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command})});let d=null;try{d=await r.json()}catch(_){}if(!d){out.textContent+='HTTP error '+r.status+'\n'}else{out.textContent+=d.output||d.error||'No output.\n';if(d.url){out.textContent+='URL: '+d.url+'\n'}}out.scrollTop=out.scrollHeight}catch(x){out.textContent+='Request error: '+x.message+'\n'}finally{input.disabled=button.disabled=false;input.focus()}});
 </script></body></html>'''
 
 
 @app.get('/')
 def index():
     return render_template_string(PAGE)
+
+
+@app.get('/health')
+def health():
+    """Return service readiness and active Ollama configuration."""
+    return jsonify(status='ok', model=OLLAMA_MODEL, platform=sys.platform)
+
+
+@app.errorhandler(404)
+def not_found(_error):
+    return jsonify(error='Resource not found.'), 404
+
+
+@app.errorhandler(405)
+def method_not_allowed(_error):
+    return jsonify(error='Method not allowed.'), 405
 
 
 def launch_windows_app(name):
@@ -546,5 +563,19 @@ def execute():
         return jsonify(output=f'{type(error).__name__}: {error}\n'), 500
 
 
+def get_server_config():
+    """Read and validate JAI_HOST and JAI_PORT from environment variables."""
+    host = os.environ.get('JAI_HOST', '127.0.0.1').strip() or '127.0.0.1'
+    raw_port = os.environ.get('JAI_PORT', '5000').strip()
+    try:
+        port = int(raw_port)
+    except ValueError as error:
+        raise ValueError(f'Invalid JAI_PORT value: {raw_port!r}') from error
+    if not 1 <= port <= 65535:
+        raise ValueError(f'JAI_PORT must be between 1 and 65535, got {port}')
+    return host, port
+
+
 if __name__ == '__main__':
-    app.run(host='127.0.0.1', port=5000, debug=False)
+    bind_host, bind_port = get_server_config()
+    app.run(host=bind_host, port=bind_port, debug=False)
