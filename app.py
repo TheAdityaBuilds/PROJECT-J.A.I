@@ -117,9 +117,11 @@ def launch_windows_app(name):
              'Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress'],
             capture_output=True,
             text=True,
+            encoding='utf-8',
+            errors='replace',
             timeout=10,
         )
-        if start_apps.returncode == 0 and start_apps.stdout.strip():
+        if start_apps.returncode == 0 and start_apps.stdout and start_apps.stdout.strip():
             packaged = json.loads(start_apps.stdout)
             if isinstance(packaged, dict):
                 packaged = [packaged]
@@ -129,10 +131,9 @@ def launch_windows_app(name):
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
         pass
 
-    if not candidates:
-        executable_path = shutil.which(executable) or shutil.which(executable + '.exe')
-        if executable_path:
-            candidates.append((Path(executable_path).stem, executable_path, 'exe'))
+    executable_path = shutil.which(executable) or shutil.which(executable + '.exe')
+    if executable_path:
+        candidates.append((Path(executable_path).stem, executable_path, 'exe'))
 
     def similarity(label):
         label_normalized = re.sub(r'[^a-z0-9]', '', label.lower())
@@ -364,6 +365,44 @@ def is_trusted_local_request(req):
     return True
 
 
+SHELL_COMMANDS = {
+    'ping', 'ipconfig', 'dir', 'cd', 'echo', 'whoami', 'hostname', 'ver',
+    'systeminfo', 'tasklist', 'taskkill', 'netstat', 'tracert', 'nslookup',
+    'python', 'py', 'powershell', 'cmd', 'curl', 'git', 'npm', 'pip', 'where',
+}
+
+
+def _decode_stream(stream_data):
+    """Safely convert subprocess stdout/stderr (str, bytes, or None) into str."""
+    if stream_data is None:
+        return ''
+    if isinstance(stream_data, bytes):
+        return stream_data.decode('utf-8', errors='replace')
+    return str(stream_data)
+
+
+def open_notepad_editor():
+    """Launch the local plain-text editor (Notepad on Windows, gedit elsewhere)."""
+    try:
+        if sys.platform == 'win32':
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 1
+            file_handle, notepad_target = tempfile.mkstemp(prefix='jai_notepad_', suffix='.txt')
+            os.close(file_handle)
+            notepad = subprocess.Popen(
+                [os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'System32', 'notepad.exe'), notepad_target],
+                startupinfo=startupinfo,
+                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+                close_fds=True,
+            )
+            return jsonify(output=f'Opened Notepad on the desktop (PID {notepad.pid}).\n')
+        subprocess.Popen(['gedit'])
+        return jsonify(output='Opened the text editor on the desktop.\n')
+    except Exception as error:
+        return jsonify(output=f'{type(error).__name__}: {error}\n'), 500
+
+
 @app.post('/execute')
 def execute():
     if not is_trusted_local_request(request):
@@ -373,6 +412,11 @@ def execute():
     if not isinstance(command, str) or not command.strip():
         return jsonify(error='A non-empty command is required.'), 400
     command = command.strip()
+
+    # Allow explicit AI chat queries before shell safety blocking so users can ask about commands.
+    ai_request = re.match(r'^(?:ask|ai|ollama)\s+(.+)$', command, re.IGNORECASE)
+    if ai_request:
+        return handle_ollama_command(ai_request.group(1).strip())
 
     blocked_action = re.search(
         r'(?i)(?:^|\s)(?:del|erase|rm|rmdir|remove-item|remove|format|install|uninstall|pip\s+install|npm\s+install|winget\s+install|choco\s+install|msiexec)(?:\s|$)',
@@ -418,10 +462,6 @@ def execute():
     if natural_open and not re.match(r'^(?:open|launch|start)\s+', command, re.IGNORECASE):
         command = f'open {natural_open.group(1).strip()}'
 
-    ai_request = re.match(r'^(?:ask|ai|ollama)\s+(.+)$', command, re.IGNORECASE)
-    if ai_request:
-        return handle_ollama_command(ai_request.group(1).strip())
-
     search_request = re.fullmatch(
         r'(?:open|launch|start)\s+(?:chrome|google chrome|edge|microsoft edge)\s+and\s+(?:search|find|look up)\s+(.+)',
         command,
@@ -446,7 +486,7 @@ def execute():
     if app_request:
         requested_app = app_request.group(1).strip()
         if requested_app.lower() == 'notepad':
-            command = 'notepad'
+            return open_notepad_editor()
         elif requested_app.lower() in KNOWN_WEBSITES:
             opened, url = open_website_or_search(requested_app)
             if opened:
@@ -464,7 +504,17 @@ def execute():
             except Exception as error:
                 return jsonify(output=f'{type(error).__name__}: {error}\n'), 500
 
-    if sys.platform == 'win32' and re.fullmatch(r'[a-zA-Z0-9 ._-]{2,50}', command):
+    if command.lower() == 'notepad':
+        return open_notepad_editor()
+
+    first_word = command.lower().split(maxsplit=1)[0] if command else ''
+    is_shell_command = (
+        first_word in SHELL_COMMANDS
+        or command.startswith(('.', '\\', '/'))
+        or any(op in command for op in ('&', '|', '>', '<'))
+    )
+
+    if not is_shell_command and sys.platform == 'win32' and re.fullmatch(r'[a-zA-Z0-9 ._-]{2,50}', command):
         try:
             launched = launch_windows_app(command)
             if launched:
@@ -472,49 +522,25 @@ def execute():
         except Exception:
             pass
 
-    first_word = command.lower().split(maxsplit=1)[0] if command else ''
-    shell_commands = {
-        'ping', 'ipconfig', 'dir', 'cd', 'echo', 'whoami', 'hostname', 'ver',
-        'systeminfo', 'tasklist', 'taskkill', 'netstat', 'tracert', 'nslookup',
-        'python', 'py', 'powershell', 'cmd', 'curl', 'git', 'npm', 'pip', 'where',
-    }
-    conversational = (
-        first_word not in shell_commands
-        and not command.startswith(('.', '\\', '/'))
-        and not any(operator in command for operator in ('&', '|', '>', '<'))
-    )
-    if conversational:
+    if not is_shell_command:
         return handle_ollama_command(command)
 
-    if command.lower() == 'notepad':
-        try:
-            if sys.platform == 'win32':
-                startupinfo = subprocess.STARTUPINFO()
-                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-                startupinfo.wShowWindow = 1
-                file_handle, notepad_target = tempfile.mkstemp(prefix='jai_notepad_', suffix='.txt')
-                os.close(file_handle)
-                notepad = subprocess.Popen(
-                    [os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'System32', 'notepad.exe'), notepad_target],
-                    startupinfo=startupinfo,
-                    creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-                    close_fds=True,
-                )
-                return jsonify(output=f'Opened Notepad on the desktop (PID {notepad.pid}).\n')
-            else:
-                subprocess.Popen(['gedit'])
-            return jsonify(output='Opened the text editor on the desktop.\n')
-        except Exception as error:
-            return jsonify(output=f'{type(error).__name__}: {error}\n'), 500
-
     try:
-        result = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=60)
+        result = subprocess.run(
+            command,
+            shell=True,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=60,
+        )
         output = (result.stdout or '') + (result.stderr or '')
         if not output:
             output = f'Command completed with exit code {result.returncode}.\n'
         return jsonify(output=output, returncode=result.returncode)
     except subprocess.TimeoutExpired as error:
-        output = (error.stdout or '') + (error.stderr or '')
+        output = _decode_stream(error.stdout) + _decode_stream(error.stderr)
         return jsonify(output=output + '\nCommand timed out after 60 seconds.\n'), 408
     except Exception as error:
         return jsonify(output=f'{type(error).__name__}: {error}\n'), 500
