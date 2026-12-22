@@ -1,10 +1,11 @@
 import io
 import json
+import subprocess
 import unittest
 import urllib.error
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from app import app, is_valid_http_url, open_browser_url, safe_calculate
+from app import app, is_valid_http_url, launch_windows_app, open_browser_url, safe_calculate
 
 
 class TrustedLocalAccessTests(unittest.TestCase):
@@ -216,6 +217,94 @@ class WebsiteAndBrowserTests(unittest.TestCase):
         output = response.get_json()['output']
         self.assertIn('github', output)
         self.assertNotIn('YouTube', output)
+
+
+class RoutingAndLauncherTests(unittest.TestCase):
+    def setUp(self):
+        self.client = app.test_client()
+
+    @patch('app.subprocess.run')
+    @patch('app.launch_windows_app')
+    def test_shell_command_bypasses_fuzzy_app_launcher(self, mock_launch, mock_run):
+        mock_run.return_value = MagicMock(stdout='Pinging host\n', stderr='', returncode=0)
+        response = self.client.post(
+            '/execute',
+            json={'command': 'ping 127.0.0.1'},
+            environ_base={'REMOTE_ADDR': '127.0.0.1'},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['output'], 'Pinging host\n')
+        mock_launch.assert_not_called()
+
+    @patch('app.open_notepad_editor')
+    @patch('app.launch_windows_app')
+    def test_open_notepad_routes_to_editor_helper(self, mock_launch, mock_notepad):
+        mock_notepad.return_value = ({'output': 'Opened Notepad\n'}, 200)
+        response = self.client.post(
+            '/execute',
+            json={'command': 'open notepad'},
+            environ_base={'REMOTE_ADDR': '127.0.0.1'},
+        )
+        self.assertEqual(response.status_code, 200)
+        mock_notepad.assert_called_once()
+        mock_launch.assert_not_called()
+
+    @patch('app.ask_ollama', return_value='Use pip inside a venv.')
+    def test_ai_question_about_install_is_not_blocked_by_shell_policy(self, mock_ollama):
+        response = self.client.post(
+            '/execute',
+            json={'command': 'ask how do I install flask'},
+            environ_base={'REMOTE_ADDR': '127.0.0.1'},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('venv', response.get_json()['output'])
+        mock_ollama.assert_called_once_with('how do I install flask')
+
+    def test_shell_install_command_remains_blocked(self):
+        response = self.client.post(
+            '/execute',
+            json={'command': 'pip install requests'},
+            environ_base={'REMOTE_ADDR': '127.0.0.1'},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertIn('Permission denied', response.get_json()['output'])
+
+    @patch('app.subprocess.run')
+    def test_timeout_expired_decodes_bytes_streams_safely(self, mock_run):
+        mock_run.side_effect = subprocess.TimeoutExpired(
+            cmd='ping 127.0.0.1',
+            timeout=60,
+            output=b'partial stdout\n',
+            stderr=b'partial stderr\n',
+        )
+        response = self.client.post(
+            '/execute',
+            json={'command': 'ping 127.0.0.1'},
+            environ_base={'REMOTE_ADDR': '127.0.0.1'},
+        )
+        self.assertEqual(response.status_code, 408)
+        output = response.get_json()['output']
+        self.assertIn('partial stdout', output)
+        self.assertIn('partial stderr', output)
+        self.assertIn('timed out', output)
+
+    @patch('app.sys.platform', 'win32')
+    @patch('app.subprocess.Popen')
+    @patch('app.subprocess.run')
+    @patch('app.shutil.which')
+    def test_launch_windows_app_finds_path_executable_even_when_aliases_exist(self, mock_which, mock_run, mock_popen):
+        def fake_which(name):
+            if name == 'calc.exe':
+                return r'C:\Windows\System32\calc.exe'
+            if name in ('customtool', 'customtool.exe'):
+                return r'C:\Tools\customtool.exe'
+            return None
+
+        mock_which.side_effect = fake_which
+        mock_run.return_value = MagicMock(returncode=1, stdout='')
+        launched = launch_windows_app('customtool')
+        self.assertEqual(launched, r'C:\Tools\customtool.exe')
+        mock_popen.assert_called_once_with([r'C:\Tools\customtool.exe'], close_fds=True)
 
 
 if __name__ == '__main__':
