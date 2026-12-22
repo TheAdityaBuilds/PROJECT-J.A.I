@@ -156,8 +156,37 @@ def launch_windows_app(name):
     return target
 
 
+KNOWN_WEBSITES = {
+    'youtube': 'https://www.youtube.com',
+    'google': 'https://www.google.com',
+    'gmail': 'https://mail.google.com',
+    'facebook': 'https://www.facebook.com',
+    'instagram': 'https://www.instagram.com',
+    'whatsapp': 'https://web.whatsapp.com',
+    'snapchat': 'https://www.snapchat.com',
+    'apple music': 'https://music.apple.com',
+    'applemusic': 'https://music.apple.com',
+    'github': 'https://github.com',
+    'chatgpt': 'https://chatgpt.com',
+}
+
+
+def is_valid_http_url(url):
+    """Return True only when url is an http(s) URL with a valid network location."""
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return False
+    return parsed.scheme.lower() in {'http', 'https'} and bool(parsed.netloc)
+
+
 def open_browser_url(url):
-    """Open a URL in a fresh Chrome or Edge window."""
+    """Open a validated http(s) URL in Chrome/Edge or the default system browser."""
+    if not is_valid_http_url(url):
+        return False
+
     browser_paths = [
         Path(os.environ.get('LOCALAPPDATA', '')) / 'Google/Chrome/Application/chrome.exe',
         Path(os.environ.get('PROGRAMFILES', '')) / 'Google/Chrome/Application/chrome.exe',
@@ -170,37 +199,27 @@ def open_browser_url(url):
         browser = shutil.which('chrome.exe') or shutil.which('msedge.exe')
 
     if browser:
-        browser_profile = tempfile.mkdtemp(prefix='jai_browser_')
+        browser_profile = Path(tempfile.gettempdir()) / 'jai_browser_profile'
+        browser_profile.mkdir(parents=True, exist_ok=True)
         subprocess.Popen(
             [browser, f'--user-data-dir={browser_profile}', '--no-first-run', '--no-default-browser-check', '--new-window', url],
             close_fds=True,
         )
         return True
 
-    try:
-        os.startfile(url)
-        return True
-    except OSError:
-        return False
+    if hasattr(os, 'startfile'):
+        try:
+            os.startfile(url)
+            return True
+        except OSError:
+            return False
+    return bool(webbrowser.open(url))
 
 
 def open_website_or_search(name):
     """Open a known website directly, otherwise search for it on Google."""
-    websites = {
-        'youtube': 'https://www.youtube.com',
-        'google': 'https://www.google.com',
-        'gmail': 'https://mail.google.com',
-        'facebook': 'https://www.facebook.com',
-        'instagram': 'https://www.instagram.com',
-        'whatsapp': 'https://web.whatsapp.com',
-        'snapchat': 'https://www.snapchat.com',
-        'apple music': 'https://music.apple.com',
-        'applemusic': 'https://music.apple.com',
-        'github': 'https://github.com',
-        'chatgpt': 'https://chatgpt.com',
-    }
     requested = name.strip().lower()
-    url = websites.get(requested)
+    url = KNOWN_WEBSITES.get(requested)
     if not url:
         query = urllib.parse.quote_plus(name.strip())
         url = f'https://www.google.com/search?q={query}'
@@ -428,11 +447,11 @@ def execute():
         requested_app = app_request.group(1).strip()
         if requested_app.lower() == 'notepad':
             command = 'notepad'
-        elif requested_app.lower() in {'youtube', 'google', 'gmail', 'facebook', 'instagram', 'whatsapp', 'snapchat', 'github', 'chatgpt'}:
+        elif requested_app.lower() in KNOWN_WEBSITES:
             opened, url = open_website_or_search(requested_app)
             if opened:
                 return jsonify(output=f'Opened {requested_app} in your browser.\n', url=url)
-            return jsonify(output='Could not open YouTube in the browser.\n'), 500
+            return jsonify(output=f'Could not open {requested_app} in the browser.\n'), 500
         else:
             try:
                 launched = launch_windows_app(requested_app)
