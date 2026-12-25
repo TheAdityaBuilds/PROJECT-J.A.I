@@ -300,6 +300,7 @@ def handle_ollama_command(prompt):
 
 
 MAX_CALCULATE_EXPONENT = 1000
+MAX_CALCULATE_LENGTH = 256
 _BIN_OPS = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
@@ -311,11 +312,15 @@ _BIN_OPS = {
 
 def safe_calculate(expression):
     """Safely evaluate a bounded real-valued arithmetic expression."""
+    if not isinstance(expression, str) or len(expression.strip()) > MAX_CALCULATE_LENGTH:
+        raise ValueError('Arithmetic expression is too long.')
     expression = expression.replace('^', '**')
     try:
         tree = ast.parse(expression, mode='eval')
     except SyntaxError as error:
         raise ValueError('Invalid arithmetic expression.') from error
+    except RecursionError as error:
+        raise ValueError('Arithmetic expression is too complex.') from error
 
     def evaluate(node):
         if isinstance(node, ast.Expression):
@@ -341,10 +346,21 @@ def safe_calculate(expression):
                     return _BIN_OPS[type(node.op)](left, right)
                 except ZeroDivisionError as error:
                     raise ValueError('Division by zero is not allowed.') from error
+                except OverflowError as error:
+                    raise ValueError('The result is too large.') from error
         raise ValueError('Only numeric arithmetic is supported.')
 
-    result = evaluate(tree)
-    if isinstance(result, complex) or not math.isfinite(result):
+    try:
+        result = evaluate(tree)
+    except RecursionError as error:
+        raise ValueError('Arithmetic expression is too complex.') from error
+    if isinstance(result, complex):
+        raise ValueError('Only finite real numbers are supported.')
+    if isinstance(result, int):
+        if abs(result) > 10 ** 100:
+            raise ValueError('The result is too large.')
+        return result
+    if not math.isfinite(result):
         raise ValueError('Only finite real numbers are supported.')
     if abs(result) > 10 ** 100:
         raise ValueError('The result is too large.')
