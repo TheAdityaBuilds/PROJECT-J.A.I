@@ -57,13 +57,25 @@ class TrustedLocalAccessTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_execute_rejects_forwarded_requests(self):
-        response = self.client.post(
-            '/execute',
-            json={'command': 'hi'},
-            environ_base={'REMOTE_ADDR': '127.0.0.1'},
-            headers={'Host': '127.0.0.1:5000', 'X-Forwarded-For': '203.0.113.9'},
-        )
-        self.assertEqual(response.status_code, 403)
+        for header in ('X-Forwarded-For', 'X-Forwarded-Host', 'X-Real-IP', 'Forwarded'):
+            response = self.client.post(
+                '/execute',
+                json={'command': 'hi'},
+                environ_base={'REMOTE_ADDR': '127.0.0.1'},
+                headers={'Host': '127.0.0.1:5000', header: '203.0.113.9'},
+            )
+            self.assertEqual(response.status_code, 403)
+
+    def test_execute_rejects_non_object_json_payloads(self):
+        for payload in (['hi'], 'hi', 42):
+            response = self.client.post(
+                '/execute',
+                json=payload,
+                environ_base={'REMOTE_ADDR': '127.0.0.1'},
+                headers={'Host': '127.0.0.1:5000'},
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.get_json()['error'], 'Request body must be a JSON object.')
 
 
 class SafeCalculateTests(unittest.TestCase):
