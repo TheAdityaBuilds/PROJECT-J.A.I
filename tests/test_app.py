@@ -213,8 +213,23 @@ class WebsiteAndBrowserTests(unittest.TestCase):
         self.assertTrue(is_valid_http_url('http://127.0.0.1:5000'))
         self.assertFalse(is_valid_http_url('javascript:alert(1)'))
         self.assertFalse(is_valid_http_url('file:///C:/Windows/System32/calc.exe'))
+        self.assertFalse(is_valid_http_url('http://:80'))
+        self.assertFalse(is_valid_http_url('https://user:@'))
+        self.assertFalse(is_valid_http_url('https://example.com:99999'))
+        self.assertFalse(is_valid_http_url('https://example.com\nfoo'))
         self.assertFalse(is_valid_http_url('not-a-url'))
         self.assertFalse(open_browser_url('javascript:alert(1)'))
+
+    @patch('app.subprocess.Popen', side_effect=OSError('spawn failed'))
+    @patch('app.shutil.which', return_value=r'C:\Fake\chrome.exe')
+    @patch('app.Path.is_file', return_value=False)
+    def test_open_browser_url_falls_back_cleanly_on_popen_oserror(self, _mock_is_file, _mock_which, _mock_popen):
+        if hasattr(os, 'startfile'):
+            with patch('app.os.startfile', side_effect=OSError('shell failed')):
+                self.assertFalse(open_browser_url('https://example.com'))
+        else:
+            with patch('app.webbrowser.open', return_value=False):
+                self.assertFalse(open_browser_url('https://example.com'))
 
     @patch('app.open_browser_url', return_value=True)
     def test_open_apple_music_uses_known_website_directly(self, mock_open_browser):

@@ -190,48 +190,57 @@ KNOWN_WEBSITES = {
 
 
 def is_valid_http_url(url):
-    """Return True only when url is an http(s) URL with a valid network location."""
+    """Return True only when url is an http(s) URL with a valid hostname and port."""
     if not isinstance(url, str):
         return False
+    cleaned = url.strip()
+    if not cleaned or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        return False
     try:
-        parsed = urllib.parse.urlsplit(url.strip())
+        parsed = urllib.parse.urlsplit(cleaned)
+        _ = parsed.port
     except ValueError:
         return False
-    return parsed.scheme.lower() in {'http', 'https'} and bool(parsed.netloc)
+    return parsed.scheme.lower() in {'http', 'https'} and bool(parsed.hostname)
 
 
 def open_browser_url(url):
     """Open a validated http(s) URL in Chrome/Edge or the default system browser."""
     if not is_valid_http_url(url):
         return False
+    cleaned_url = url.strip()
 
-    browser_paths = [
-        Path(os.environ.get('LOCALAPPDATA', '')) / 'Google/Chrome/Application/chrome.exe',
-        Path(os.environ.get('PROGRAMFILES', '')) / 'Google/Chrome/Application/chrome.exe',
-        Path(os.environ.get('PROGRAMFILES(X86)', '')) / 'Google/Chrome/Application/chrome.exe',
-        Path(os.environ.get('PROGRAMFILES', '')) / 'Microsoft/Edge/Application/msedge.exe',
-        Path(os.environ.get('PROGRAMFILES(X86)', '')) / 'Microsoft/Edge/Application/msedge.exe',
+    browser_candidates = [
+        (os.environ.get('LOCALAPPDATA', ''), 'Google/Chrome/Application/chrome.exe'),
+        (os.environ.get('PROGRAMFILES', ''), 'Google/Chrome/Application/chrome.exe'),
+        (os.environ.get('PROGRAMFILES(X86)', ''), 'Google/Chrome/Application/chrome.exe'),
+        (os.environ.get('PROGRAMFILES', ''), 'Microsoft/Edge/Application/msedge.exe'),
+        (os.environ.get('PROGRAMFILES(X86)', ''), 'Microsoft/Edge/Application/msedge.exe'),
     ]
+    browser_paths = [Path(base) / rel for base, rel in browser_candidates if base]
     browser = next((str(path) for path in browser_paths if path.is_file()), None)
     if not browser:
         browser = shutil.which('chrome.exe') or shutil.which('msedge.exe')
 
     if browser:
-        browser_profile = Path(tempfile.gettempdir()) / 'jai_browser_profile'
-        browser_profile.mkdir(parents=True, exist_ok=True)
-        subprocess.Popen(
-            [browser, f'--user-data-dir={browser_profile}', '--no-first-run', '--no-default-browser-check', '--new-window', url],
-            close_fds=True,
-        )
-        return True
+        try:
+            browser_profile = Path(tempfile.gettempdir()) / 'jai_browser_profile'
+            browser_profile.mkdir(parents=True, exist_ok=True)
+            subprocess.Popen(
+                [browser, f'--user-data-dir={browser_profile}', '--no-first-run', '--no-default-browser-check', '--new-window', cleaned_url],
+                close_fds=True,
+            )
+            return True
+        except OSError:
+            pass
 
     if hasattr(os, 'startfile'):
         try:
-            os.startfile(url)
+            os.startfile(cleaned_url)
             return True
         except OSError:
             return False
-    return bool(webbrowser.open(url))
+    return bool(webbrowser.open(cleaned_url))
 
 
 def open_website_or_search(name):
