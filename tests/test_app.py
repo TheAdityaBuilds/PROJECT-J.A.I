@@ -342,6 +342,20 @@ class RoutingAndLauncherTests(unittest.TestCase):
         self.assertEqual(launched, r'C:\Tools\customtool.exe')
         mock_popen.assert_called_once_with([r'C:\Tools\customtool.exe'], close_fds=True)
 
+    @patch('app.sys.platform', 'win32')
+    @patch('app.subprocess.Popen')
+    @patch('app.subprocess.run')
+    @patch('app.shutil.which', return_value=None)
+    def test_launch_windows_app_ignores_empty_normalized_labels_and_unset_env(self, _mock_which, mock_run, mock_popen):
+        mock_run.return_value = MagicMock(
+            returncode=0,
+            stdout=json.dumps([{'Name': '---', 'AppID': 'Broken.App'}]),
+        )
+        with patch.dict(os.environ, {'APPDATA': '', 'PROGRAMDATA': ''}):
+            with patch('app.Path.is_dir', return_value=False):
+                self.assertIsNone(launch_windows_app('spotify'))
+        mock_popen.assert_not_called()
+
 
 class UiHealthAndConfigTests(unittest.TestCase):
     def setUp(self):
