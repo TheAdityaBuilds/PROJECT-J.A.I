@@ -114,8 +114,9 @@ def launch_windows_app(name):
             candidates.append((alias, executable_path, 'exe'))
 
     menu_roots = [
-        Path(os.environ.get('APPDATA', '')) / 'Microsoft/Windows/Start Menu/Programs',
-        Path(os.environ.get('PROGRAMDATA', '')) / 'Microsoft/Windows/Start Menu/Programs',
+        Path(base) / 'Microsoft/Windows/Start Menu/Programs'
+        for base in (os.environ.get('APPDATA', ''), os.environ.get('PROGRAMDATA', ''))
+        if base
     ]
     for root in menu_roots:
         if not root.is_dir():
@@ -154,10 +155,13 @@ def launch_windows_app(name):
 
     def similarity(label):
         label_normalized = re.sub(r'[^a-z0-9]', '', label.lower())
+        if not label_normalized or not requested_normalized:
+            return 0.0
         if label_normalized == requested_normalized:
             return 1.0
-        if requested_normalized in label_normalized or label_normalized in requested_normalized:
-            return 0.9
+        if len(label_normalized) >= 2 and (requested_normalized in label_normalized or label_normalized in requested_normalized):
+            length_ratio = min(len(requested_normalized), len(label_normalized)) / max(len(requested_normalized), len(label_normalized))
+            return 0.85 + 0.1 * length_ratio
         return difflib.SequenceMatcher(None, requested_normalized, label_normalized).ratio()
 
     best = max(candidates, key=lambda item: similarity(item[0]), default=None)
