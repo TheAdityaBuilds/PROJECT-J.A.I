@@ -203,6 +203,28 @@ class OllamaHandlingTests(unittest.TestCase):
         self.assertEqual(response.status_code, 500)
         self.assertIn('Ollama error:', response.get_json()['output'])
 
+    @patch('urllib.request.urlopen')
+    def test_ollama_timeout_returns_504(self, mock_urlopen):
+        mock_urlopen.side_effect = TimeoutError('timed out')
+        response = self.client.post(
+            '/execute',
+            json={'command': 'ask slow prompt'},
+            environ_base={'REMOTE_ADDR': '127.0.0.1'},
+        )
+        self.assertEqual(response.status_code, 504)
+        self.assertIn('timed out', response.get_json()['output'])
+
+    @patch('urllib.request.urlopen')
+    def test_ollama_json_error_field_is_surfaced(self, mock_urlopen):
+        mock_urlopen.return_value = _FakeHttpResponse(json.dumps({'error': 'context length exceeded'}).encode('utf-8'))
+        response = self.client.post(
+            '/execute',
+            json={'command': 'ask very long prompt'},
+            environ_base={'REMOTE_ADDR': '127.0.0.1'},
+        )
+        self.assertEqual(response.status_code, 500)
+        self.assertIn('context length exceeded', response.get_json()['output'])
+
 
 class WebsiteAndBrowserTests(unittest.TestCase):
     def setUp(self):
@@ -253,6 +275,31 @@ class WebsiteAndBrowserTests(unittest.TestCase):
         output = response.get_json()['output']
         self.assertIn('github', output)
         self.assertNotIn('YouTube', output)
+
+    @patch('app.launch_windows_app')
+    @patch('app.open_browser_url', return_value=True)
+    def test_open_explicit_http_url_opens_directly_without_app_scan_or_search(self, mock_open_browser, mock_launch):
+        response = self.client.post(
+            '/execute',
+            json={'command': 'visit https://docs.python.org/3/'},
+            environ_base={'REMOTE_ADDR': '127.0.0.1'},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['url'], 'https://docs.python.org/3/')
+        mock_open_browser.assert_called_once_with('https://docs.python.org/3/')
+        mock_launch.assert_not_called()
+
+    @patch('app.open_browser_url', return_value=True)
+    def test_polite_search_for_routes_to_google_search(self, mock_open_browser):
+        response = self.client.post(
+            '/execute',
+            json={'command': 'can you search for Flask testing'},
+            environ_base={'REMOTE_ADDR': '127.0.0.1'},
+        )
+        self.assertEqual(response.status_code, 200)
+        expected = 'https://www.google.com/search?q=Flask+testing'
+        self.assertEqual(response.get_json()['url'], expected)
+        mock_open_browser.assert_called_once_with(expected)
 
 
 class RoutingAndLauncherTests(unittest.TestCase):
