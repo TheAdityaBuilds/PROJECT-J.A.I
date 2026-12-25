@@ -248,11 +248,14 @@ def open_browser_url(url):
 
 
 def open_website_or_search(name):
-    """Open a known website directly, otherwise search for it on Google."""
-    requested = name.strip().lower()
+    """Open a known website or explicit http(s) URL directly, otherwise search on Google."""
+    cleaned = name.strip()
+    if is_valid_http_url(cleaned):
+        return open_browser_url(cleaned), cleaned
+    requested = cleaned.lower()
     url = KNOWN_WEBSITES.get(requested)
     if not url:
-        query = urllib.parse.quote_plus(name.strip())
+        query = urllib.parse.quote_plus(cleaned)
         url = f'https://www.google.com/search?q={query}'
 
     return open_browser_url(url), url
@@ -275,7 +278,11 @@ def ask_ollama(prompt):
     )
     with urllib.request.urlopen(req, timeout=120) as response:
         data = json.loads(response.read().decode('utf-8'))
-    if not isinstance(data, dict) or not isinstance(data.get('response'), str):
+    if not isinstance(data, dict):
+        raise ValueError('Ollama returned an unexpected response format.')
+    if data.get('error'):
+        raise ValueError(str(data['error']))
+    if not isinstance(data.get('response'), str):
         raise ValueError('Ollama returned an unexpected response format.')
     return data['response'].strip()
 
@@ -306,7 +313,11 @@ def handle_ollama_command(prompt):
         detail = _extract_http_error_detail(error)
         status = error.code if 400 <= error.code < 600 else 502
         return jsonify(output=f'Ollama HTTP {error.code}: {detail}\n'), status
-    except urllib.error.URLError:
+    except TimeoutError:
+        return jsonify(output='Ollama request timed out.\n'), 504
+    except urllib.error.URLError as error:
+        if isinstance(error.reason, TimeoutError):
+            return jsonify(output='Ollama request timed out.\n'), 504
         return jsonify(output='Ollama is not running. Start Ollama, then try again.\n'), 503
     except Exception as error:
         return jsonify(output=f'Ollama error: {error}\n'), 500
@@ -524,7 +535,7 @@ def execute():
             return jsonify(output=f'Opened a browser and searched for "{search_request.group(1).strip()}".\n', url=url)
         return jsonify(output='Could not open a browser.\n'), 500
 
-    information_request = re.fullmatch(r'(?:please\s+)?(?:search for|look up|find)\s+(.+)', command, re.IGNORECASE)
+    information_request = re.fullmatch(r'(?:please\s+|can you\s+)?(?:search for|look up|find)\s+(.+)', command, re.IGNORECASE)
     if information_request:
         query = urllib.parse.quote_plus(information_request.group(1).strip())
         url = f'https://www.google.com/search?q={query}'
@@ -537,7 +548,7 @@ def execute():
         requested_app = app_request.group(1).strip()
         if requested_app.lower() == 'notepad':
             return open_notepad_editor()
-        elif requested_app.lower() in KNOWN_WEBSITES:
+        elif requested_app.lower() in KNOWN_WEBSITES or is_valid_http_url(requested_app):
             opened, url = open_website_or_search(requested_app)
             if opened:
                 return jsonify(output=f'Opened {requested_app} in your browser.\n', url=url)
