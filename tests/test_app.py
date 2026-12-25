@@ -297,13 +297,27 @@ class RoutingAndLauncherTests(unittest.TestCase):
         mock_ollama.assert_called_once_with('how do I install flask')
 
     def test_shell_install_command_remains_blocked(self):
+        for cmd in ('pip install requests', 'ping 127.0.0.1;rm -rf /', 'echo ok&&del secret.txt', 'del/f secret.txt'):
+            response = self.client.post(
+                '/execute',
+                json={'command': cmd},
+                environ_base={'REMOTE_ADDR': '127.0.0.1'},
+            )
+            self.assertEqual(response.status_code, 403)
+            self.assertIn('Permission denied', response.get_json()['output'])
+
+    @patch('app.subprocess.run')
+    @patch('app.ask_ollama', return_value='Yes, 5 is greater than 3.')
+    def test_conversational_comparison_with_gt_or_amp_routes_to_ollama_not_shell(self, mock_ollama, mock_run):
         response = self.client.post(
             '/execute',
-            json={'command': 'pip install requests'},
+            json={'command': 'what is 5 > 3'},
             environ_base={'REMOTE_ADDR': '127.0.0.1'},
         )
-        self.assertEqual(response.status_code, 403)
-        self.assertIn('Permission denied', response.get_json()['output'])
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('5 is greater than 3', response.get_json()['output'])
+        mock_ollama.assert_called_once_with('what is 5 > 3')
+        mock_run.assert_not_called()
 
     @patch('app.subprocess.run')
     def test_timeout_expired_decodes_bytes_streams_safely(self, mock_run):
