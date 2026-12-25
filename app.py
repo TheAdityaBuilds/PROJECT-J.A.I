@@ -469,7 +469,7 @@ def execute():
         return handle_ollama_command(ai_request.group(1).strip())
 
     blocked_action = re.search(
-        r'(?i)(?:^|\s)(?:del|erase|rm|rmdir|remove-item|remove|format|install|uninstall|pip\s+install|npm\s+install|winget\s+install|choco\s+install|msiexec)(?:\s|$)',
+        r'(?i)(?:^|[\s;&|`(\'"])(?:del|erase|rm|rmdir|remove-item|remove|format|install|uninstall|pip\s+install|npm\s+install|winget\s+install|choco\s+install|msiexec)(?=$|[\s;&|`)\'"/\\])',
         command,
     )
     if blocked_action:
@@ -561,7 +561,6 @@ def execute():
     is_shell_command = (
         first_word in SHELL_COMMANDS
         or command.startswith(('.', '\\', '/'))
-        or any(op in command for op in ('&', '|', '>', '<'))
     )
 
     if not is_shell_command and sys.platform == 'win32' and re.fullmatch(r'[a-zA-Z0-9 ._-]{2,50}', command):
