@@ -366,7 +366,7 @@ def is_trusted_local_request(req):
     """Verify the request originates from loopback without untrusted Host, Origin, or proxy headers."""
     if req.remote_addr not in LOOPBACK_ADDRS:
         return False
-    if req.headers.get('X-Forwarded-For') or req.headers.get('Forwarded'):
+    if any(req.headers.get(h) for h in ('X-Forwarded-For', 'X-Forwarded-Host', 'X-Real-IP', 'Forwarded')):
         return False
     host = req.headers.get('Host', '')
     if host and _extract_hostname(host) not in TRUSTED_HOSTNAMES:
@@ -424,7 +424,11 @@ def open_notepad_editor():
 def execute():
     if not is_trusted_local_request(request):
         return jsonify(error='Access denied: command execution is restricted to trusted local requests.'), 403
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify(error='Request body must be a JSON object.'), 400
     command = data.get('command', '')
     if not isinstance(command, str) or not command.strip():
         return jsonify(error='A non-empty command is required.'), 400
