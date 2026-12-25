@@ -92,6 +92,14 @@ class SafeCalculateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Exponent is out of supported range'):
             safe_calculate('9 ^ 9999999')
 
+    def test_large_int_and_deep_nesting_raise_value_error(self):
+        with self.assertRaisesRegex(ValueError, 'The result is too large'):
+            safe_calculate('10 ^ 400')
+        with self.assertRaisesRegex(ValueError, 'The result is too large'):
+            safe_calculate('(10 ^ 400) / 10')
+        with self.assertRaisesRegex(ValueError, 'too long|too complex'):
+            safe_calculate('(' * 200 + '1' + ')' * 200)
+
     def test_rejects_complex_boolean_syntax_and_zero_division(self):
         with self.assertRaisesRegex(ValueError, 'finite real'):
             safe_calculate('(-1) ^ 0.5')
